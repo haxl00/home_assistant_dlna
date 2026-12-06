@@ -1,2 +1,11 @@
-# Auto detect text files and perform LF normalization
-* text=auto
+# Script e configurazioni per Home Assistant/Linux: sempre LF
+# (con CRLF run.sh non parte nel container)
+*.sh        text eol=lf
+*.yaml      text eol=lf
+*.yml       text eol=lf
+*.py        text eol=lf
+*.md        text eol=lf
+Dockerfile  text eol=lf
+# Script PowerShell per Windows
+*.ps1       text eol=crlf
+*.pdf       binary

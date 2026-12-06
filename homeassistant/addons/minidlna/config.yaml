@@ -1,0 +1,20 @@
+name: MiniDLNA
+version: "1.2.0"
+slug: minidlna
+description: Server DLNA leggero che ripubblica alla TV i film del NAS
+arch:
+  - aarch64
+startup: application
+boot: manual
+host_network: true
+map:
+  - type: media
+    read_only: true
+options:
+  friendly_name: "Film NAS"
+  media_dir: "/media/NAS_Freecom"
+  scansione: incrementale
+schema:
+  friendly_name: str
+  media_dir: str
+  scansione: list(incrementale|completa)

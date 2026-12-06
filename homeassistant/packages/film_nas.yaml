@@ -1,0 +1,241 @@
+# =====================================================================
+#  Package "film_nas" — NAS Freecom + MiniDLNA + TV LG
+#  Percorso: /config/packages/film_nas.yaml
+#  In configuration.yaml serve (una sola volta):
+#    homeassistant:
+#      packages: !include_dir_named packages
+#
+#  PRIMA DI USARLO sostituisci i segnaposto con i valori della tua rete
+#  (la guida in docs/ spiega come ricavarli, passi 10-13):
+#    - 192.0.2.10        -> IP del NAS
+#    - 192.0.2.20        -> IP del Raspberry Pi con Home Assistant (pagina di stato MiniDLNA :8200)
+#    - binary_sensor.ping_nas                      -> entità dell'integrazione Ping sul NAS
+#    - media_player.lg_webos_tv_50qned80t6a_xxxxxxx -> entità della TV (integrazione LG webOS)
+#    - notify.lg_webos_tv_50qned80t6a_xxxxxxx       -> azione di notifica della TV
+#    - IL_TUO_DEVICE_ID  -> device_id del montaggio di rete (azione hassio.mount_reload)
+#    - TOKEN / TOKEN:VALORE -> token di sessione dell'API di spegnimento del NAS Freecom
+#    - local_minidlna    -> slug dell'app locale MiniDLNA (homeassistant/addons/minidlna)
+# =====================================================================
+
+rest_command:
+  nas_shutdown:
+    # Ricavato dalla richiesta del pannello web (Impostazioni sistema -> Spegni).
+    # Il numero dopo "shutdown&" è solo un anti-cache (timestamp in ms).
+    # "TOKEN" / "TOKEN:VALORE": token di sessione del pannello web del NAS, da catturare
+    # con F12 -> Rete mentre si spegne il NAS dal pannello (vedi guida, passo 13).
+    url: "http://192.0.2.10/cgi-bin/setup.cgi?shutdown&{{ (now().timestamp() * 1000) | int }}&TOKEN"
+    method: get
+    headers:
+      Cookie: "TOKEN:VALORE"
+      Referer: "http://192.0.2.10/setup_system.htm"
+    timeout: 15
+
+rest:
+  # Legge dalla pagina di stato di MiniDLNA quanti video ci sono in libreria.
+  # Non interroga di continuo (1 volta al giorno): l'automazione 1 lo aggiorna
+  # a comando durante la scansione, con homeassistant.update_entity.
+  - resource: "http://192.0.2.20:8200/"
+    scan_interval: 86400
+    timeout: 5
+    sensor:
+      - name: "MiniDLNA video"
+        unique_id: minidlna_video_files
+        icon: mdi:filmstrip
+        unit_of_measurement: "file"
+        value_template: >
+          {% set m = value | regex_findall('Video files[^0-9]*?([0-9]+)') %}
+          {{ m[0] | int if m else 0 }}
+
+script:
+  # Pulsante/azione per far vedere a MiniDLNA i film appena copiati sul NAS:
+  # riavvia l'app, che all'avvio fa una scansione incrementale (solo file nuovi o cambiati)
+  film_aggiorna_libreria:
+    alias: "Film: aggiorna libreria"
+    icon: mdi:refresh
+    mode: single
+    sequence:
+      - action: hassio.addon_restart
+        data:
+          addon: local_minidlna
+
+input_boolean:
+  # Acceso quando, con il NAS acceso, la TV entra nel Lettore Multimediale.
+  # Serve a non spegnere il NAS prima che tu abbia iniziato a usarlo.
+  film_sessione:
+    name: "Film: sessione dal NAS in corso"
+    icon: mdi:movie-open
+
+automation:
+  # -------------------------------------------------------------------
+  # 1) Il NAS si accende (pulsante fisico) -> ricollega e avvia MiniDLNA
+  # -------------------------------------------------------------------
+  - id: film_nas_acceso
+    alias: "Film: NAS acceso, prepara MiniDLNA"
+    mode: single
+    triggers:
+      # 45 s di margine perché l'SMB del NAS sia pronto dopo il ping
+      - trigger: state
+        entity_id: binary_sensor.ping_nas
+        to: "on"
+        for: "00:00:45"
+      # HA riavviato mentre il NAS era già acceso
+      - trigger: homeassistant
+        event: start
+    conditions:
+      - condition: state
+        entity_id: binary_sensor.ping_nas
+        state: "on"
+    actions:
+      # Ferma MiniDLNA (se attivo) prima di ricollegare il montaggio:
+      # così al riavvio il container vede il montaggio nuovo e rifà la scansione completa
+      - action: hassio.addon_stop
+        data:
+          addon: local_minidlna
+        continue_on_error: true
+      - action: hassio.mount_reload
+        data:
+          device_id: IL_TUO_DEVICE_ID   # NAS_Freecom
+        continue_on_error: true                       # se era già montato
+      - delay: "00:00:10"
+      - action: hassio.addon_start
+        data:
+          addon: local_minidlna
+      # Attende la fine della scansione: controlla ogni 15 s quanti video
+      # ci sono in libreria e considera finita la scansione quando il numero
+      # è maggiore di 0 e non cambia da almeno 45 s (massimo 10 minuti)
+      - repeat:
+          sequence:
+            - delay: "00:00:15"
+            - action: homeassistant.update_entity
+              target:
+                entity_id: sensor.minidlna_video
+              continue_on_error: true
+          until:
+            - condition: template
+              value_template: >
+                {% set s = states.sensor.minidlna_video %}
+                {{ repeat.index >= 40
+                   or (s is not none and s.state | int(0) > 0
+                       and (now() - s.last_changed).total_seconds() >= 45) }}
+      - if:
+          - condition: template
+            value_template: "{{ states('sensor.minidlna_video') | int(0) > 0 }}"
+        then:
+          - action: notify.lg_webos_tv_50qned80t6a_xxxxxxx
+            data:
+              message: "Film pronti!"
+            continue_on_error: true                   # se la TV è spenta
+          # Se la TV è accesa e non è già nel Lettore Multimediale, ci passa da sola
+          - if:
+              - condition: template
+                value_template: >
+                  {{ states('media_player.lg_webos_tv_50qned80t6a_xxxxxxx') not in ['off', 'unavailable']
+                     and state_attr('media_player.lg_webos_tv_50qned80t6a_xxxxxxx', 'app_id')
+                         != 'com.webos.app.mediadiscovery' }}
+            then:
+              - delay: "00:00:03"                     # il tempo di leggere la notifica
+              - action: media_player.select_source
+                target:
+                  entity_id: media_player.lg_webos_tv_50qned80t6a_xxxxxxx
+                data:
+                  source: "Lettore Multimediale"
+                continue_on_error: true
+        else:
+          - action: persistent_notification.create
+            data:
+              title: "MiniDLNA non risponde"
+              message: >
+                Dopo 10 minuti la pagina di stato http://192.0.2.20:8200
+                non riporta video: controlla il log dell'app MiniDLNA.
+
+  # -------------------------------------------------------------------
+  # 2) Spegnimento pulito del NAS quando:
+  #    a) NAS acceso e TV spenta da 10 minuti, oppure
+  #    b) dopo aver usato il Lettore Multimediale, la TV è accesa
+  #       su un'altra app/sorgente da 5 minuti
+  #    (in riproduzione la TV è "playing"/"paused": solo "off" conta come spenta)
+  #    (copre anche il caso: NAS acceso e TV mai accesa)
+  # -------------------------------------------------------------------
+  - id: film_nas_spegni
+    alias: "Film: spegni il NAS (TV spenta 10 min o fuori dal lettore 5 min)"
+    mode: single
+    triggers:
+      - trigger: template
+        value_template: >
+          {{ is_state('binary_sensor.ping_nas', 'on')
+             and states('media_player.lg_webos_tv_50qned80t6a_xxxxxxx') in ['off', 'unavailable'] }}
+        for: "00:10:00"
+        id: tv_spenta
+      - trigger: template
+        value_template: >
+          {{ is_state('binary_sensor.ping_nas', 'on')
+             and is_state('input_boolean.film_sessione', 'on')
+             and states('media_player.lg_webos_tv_50qned80t6a_xxxxxxx') not in ['off', 'unavailable']
+             and state_attr('media_player.lg_webos_tv_50qned80t6a_xxxxxxx', 'app_id')
+                 != 'com.webos.app.mediadiscovery' }}
+        for: "00:05:00"
+        id: fuori_lettore
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.film_sessione
+      - action: hassio.addon_stop
+        data:
+          addon: local_minidlna
+        continue_on_error: true
+      - action: rest_command.nas_shutdown
+        continue_on_error: true
+      - wait_template: "{{ is_state('binary_sensor.ping_nas', 'off') }}"
+        timeout: "00:05:00"
+        continue_on_timeout: true
+      - if:
+          - condition: state
+            entity_id: binary_sensor.ping_nas
+            state: "on"
+        then:
+          - action: persistent_notification.create
+            data:
+              title: "NAS ancora acceso"
+              message: >
+                Lo spegnimento via API non ha funzionato:
+                tieni premuto il pulsante del NAS per spegnerlo.
+
+  # -------------------------------------------------------------------
+  # 3) Il NAS sparisce dalla rete (spento a mano) -> ferma MiniDLNA
+  # -------------------------------------------------------------------
+  - id: film_nas_sparito
+    alias: "Film: NAS spento, ferma MiniDLNA"
+    mode: single
+    triggers:
+      - trigger: state
+        entity_id: binary_sensor.ping_nas
+        to: "off"
+        for: "00:01:00"
+    actions:
+      - action: input_boolean.turn_off
+        target:
+          entity_id: input_boolean.film_sessione
+      - action: hassio.addon_stop
+        data:
+          addon: local_minidlna
+        continue_on_error: true
+
+  # -------------------------------------------------------------------
+  # 4) NAS acceso e TV nel Lettore Multimediale (in qualunque ordine)
+  #    -> segna che la sessione film è iniziata (abilita la regola dei 5 min)
+  # -------------------------------------------------------------------
+  - id: film_sessione_inizio
+    alias: "Film: sessione iniziata (Lettore Multimediale)"
+    mode: single
+    triggers:
+      # Scatta quando diventano vere entrambe le cose, in qualunque ordine:
+      # NAS acceso e TV nel Lettore Multimediale
+      - trigger: template
+        value_template: >
+          {{ is_state('binary_sensor.ping_nas', 'on')
+             and state_attr('media_player.lg_webos_tv_50qned80t6a_xxxxxxx', 'app_id')
+                 == 'com.webos.app.mediadiscovery' }}
+    actions:
+      - action: input_boolean.turn_on
+        target:
+          entity_id: input_boolean.film_sessione

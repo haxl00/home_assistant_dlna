@@ -1,0 +1,13 @@
+# file video e risultati degli script (non vanno nel repository)
+*.avi
+*.mkv
+*.mp4
+corretti/
+report.txt
+*.part
+*.unpacked.avi
+# Python
+__pycache__/
+*.pyc
+# secrets di Home Assistant
+secrets.yaml
