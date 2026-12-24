@@ -24,7 +24,7 @@ La soluzione è la seguente:
 - un package di **automazioni** gestisce il resto:
   - quando il NAS viene acceso, ricollega il montaggio e avvia MiniDLNA;
   - a scansione finita scrive "Film pronti!" sulla TV e la porta sul Lettore Multimediale;
-  - spegne il NAS quando la TV è spenta da 10 minuti, oppure è su un'altra app da 5 minuti.
+  - dopo che un film è andato in riproduzione, spegne il NAS quando la TV è spenta da 10 minuti, oppure è su un'altra app da 5 minuti (se la TV non riproduce mai nulla, il NAS resta acceso).
 
 In più, uno script Python **corregge senza ricodifica** i DivX 5 con intestazioni non standard, che la TV LG rifiuta via DLNA.
 
@@ -121,7 +121,7 @@ Watch movies stored on an **old NAS** (Freecom Dual Drive, SMB 1.0 only) on an *
 - **`homeassistant/packages/film_nas.yaml`:**
   - powers the workflow: when the NAS is switched on, it remounts the share, starts MiniDLNA and waits for the scan to finish;
   - notifies the TV and switches it to the media player;
-  - shuts the NAS down through its web API when the TV is off or on another app.
+  - once a film has actually played, shuts the NAS down through its web API when the TV is off or on another app (if nothing ever plays, the NAS stays on).
 - **`tools/correggi_divx.py`:** fixes, without re-encoding, DivX 5 AVI files that LG TVs reject over DLNA:
   - missing VOS/VO headers;
   - invalid VOL object type and verid 2 / VBV VOL;

@@ -59,8 +59,10 @@ script:
           addon: local_minidlna
 
 input_boolean:
-  # Acceso quando, con il NAS acceso, la TV entra nel Lettore Multimediale.
-  # Serve a non spegnere il NAS prima che tu abbia iniziato a usarlo.
+  # Acceso quando, con il NAS acceso, la TV va davvero in riproduzione
+  # (stato "playing") dal Lettore Multimediale. Finché resta spento il NAS
+  # non viene MAI spento in automatico (TV mai accesa, o accesa senza riprodurre).
+  # Si azzera a ogni nuova accensione del NAS e quando il NAS si spegne.
   film_sessione:
     name: "Film: sessione dal NAS in corso"
     icon: mdi:movie-open
@@ -78,6 +80,7 @@ automation:
         entity_id: binary_sensor.ping_nas
         to: "on"
         for: "00:00:45"
+        id: nas_acceso
       # HA riavviato mentre il NAS era già acceso
       - trigger: homeassistant
         event: start
@@ -86,6 +89,15 @@ automation:
         entity_id: binary_sensor.ping_nas
         state: "on"
     actions:
+      # Nuova accensione del NAS: nuova sessione, ancora nessuna riproduzione
+      # (non al riavvio di HA, per non perdere una sessione in corso)
+      - if:
+          - condition: trigger
+            id: nas_acceso
+        then:
+          - action: input_boolean.turn_off
+            target:
+              entity_id: input_boolean.film_sessione
       # Ferma MiniDLNA (se attivo) prima di ricollegare il montaggio:
       # così al riavvio il container vede il montaggio nuovo e rifà la scansione completa
       - action: hassio.addon_stop
@@ -149,20 +161,21 @@ automation:
                 non riporta video: controlla il log dell'app MiniDLNA.
 
   # -------------------------------------------------------------------
-  # 2) Spegnimento pulito del NAS quando:
-  #    a) NAS acceso e TV spenta da 10 minuti, oppure
-  #    b) dopo aver usato il Lettore Multimediale, la TV è accesa
-  #       su un'altra app/sorgente da 5 minuti
+  # 2) Spegnimento pulito del NAS, SOLO se in questa accensione del NAS
+  #    la TV è andata in riproduzione (input_boolean.film_sessione on), quando:
+  #    a) la TV è spenta da 10 minuti, oppure
+  #    b) la TV è accesa su un'altra app/sorgente da 5 minuti
   #    (in riproduzione la TV è "playing"/"paused": solo "off" conta come spenta)
-  #    (copre anche il caso: NAS acceso e TV mai accesa)
+  #    Se la TV non viene accesa, o non riproduce mai nulla, il NAS resta acceso.
   # -------------------------------------------------------------------
   - id: film_nas_spegni
-    alias: "Film: spegni il NAS (TV spenta 10 min o fuori dal lettore 5 min)"
+    alias: "Film: spegni il NAS dopo la visione (TV spenta 10 min o fuori dal lettore 5 min)"
     mode: single
     triggers:
       - trigger: template
         value_template: >
           {{ is_state('binary_sensor.ping_nas', 'on')
+             and is_state('input_boolean.film_sessione', 'on')
              and states('media_player.lg_webos_tv_50qned80t6a_xxxxxxx') in ['off', 'unavailable'] }}
         for: "00:10:00"
         id: tv_spenta
@@ -221,18 +234,19 @@ automation:
         continue_on_error: true
 
   # -------------------------------------------------------------------
-  # 4) NAS acceso e TV nel Lettore Multimediale (in qualunque ordine)
-  #    -> segna che la sessione film è iniziata (abilita la regola dei 5 min)
+  # 4) NAS acceso e TV in riproduzione dal Lettore Multimediale
+  #    -> segna che la sessione film è iniziata (abilita lo spegnimento automatico)
   # -------------------------------------------------------------------
   - id: film_sessione_inizio
     alias: "Film: sessione iniziata (Lettore Multimediale)"
     mode: single
     triggers:
-      # Scatta quando diventano vere entrambe le cose, in qualunque ordine:
-      # NAS acceso e TV nel Lettore Multimediale
+      # Scatta quando il NAS è acceso e la TV sta davvero riproducendo
+      # (stato "playing") nel Lettore Multimediale: aprire solo il lettore non basta
       - trigger: template
         value_template: >
           {{ is_state('binary_sensor.ping_nas', 'on')
+             and is_state('media_player.lg_webos_tv_50qned80t6a_xxxxxxx', 'playing')
              and state_attr('media_player.lg_webos_tv_50qned80t6a_xxxxxxx', 'app_id')
                  == 'com.webos.app.mediadiscovery' }}
     actions:
